@@ -48,6 +48,7 @@ public class RecurringCandidate {
     private BigDecimal monthlyEquivalent;
     private double amountCv;
     private boolean amountVariable;    // high variance → "variable amount", not rejected
+    private String foreignCurrency;    // e.g. USD when the bank recorded a foreign-currency charge
 
     // --- classification ---
     private String category;
@@ -85,6 +86,8 @@ public class RecurringCandidate {
     private String billingCycle;
     private String trialEndDate;      // yyyy-MM-dd
     private String notes;
+    private String matchPattern;      // "charged as" text for manual commitments
+    private String lastPaidDate;      // yyyy-MM-dd of the most recent matched payment (persisted commitments)
     /** Dated amounts for price-creep display (chronological). */
     private List<PricePoint> priceHistory;
     /** True when the automatic signals flag this as a cancel candidate (§2A.4.3). */

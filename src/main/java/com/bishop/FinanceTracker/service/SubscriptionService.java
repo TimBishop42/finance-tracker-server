@@ -9,9 +9,14 @@ import com.bishop.FinanceTracker.model.json.SubscriptionRequest;
 import com.bishop.FinanceTracker.model.recurring.RecurringCandidate;
 import com.bishop.FinanceTracker.repository.SubscriptionPriceHistoryRepository;
 import com.bishop.FinanceTracker.repository.SubscriptionRepository;
+import com.bishop.FinanceTracker.service.recurring.MerchantNormalizer;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.scheduling.annotation.Scheduled;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -67,6 +72,10 @@ public class SubscriptionService {
     // Cancel-candidate thresholds (§2A.4.3).
     private static final double PRICE_CREEP_PCT = 0.15;   // 15%+ rise over history
     private static final int DORMANT_PERIODS = 2;         // no payment in 2+ periods
+    // Auto-lapse: no payment for this many billing periods (+ grace) since the last payment,
+    // the user's last "still active" confirmation, or creation if never paid.
+    private static final int LAPSE_PERIODS = 2;
+    private static final int LAPSE_GRACE_DAYS = 7;
 
     static final String KIND_BILL = "bill";
     static final String KIND_SUBSCRIPTION = "subscription";
@@ -74,10 +83,12 @@ public class SubscriptionService {
     static final String STATUS_TRIAL = "trial";
     static final String STATUS_CANCELLED = "cancelled";
     static final String STATUS_PAUSED = "paused";
+    static final String STATUS_LAPSED = "lapsed";
 
     private final SubscriptionRepository subscriptionRepository;
     private final SubscriptionPriceHistoryRepository priceHistoryRepository;
     private final UserSettingsService userSettingsService;
+    private final MerchantNormalizer normalizer;
 
     // ── reads ────────────────────────────────────────────────────────────────
 
@@ -130,10 +141,11 @@ public class SubscriptionService {
                 .logo(blankToNull(req.getLogo()))
                 .billingCycle(cycle)
                 .amount(amount)
-                .amountVariable(req.isAmountVariable())
+                .amountVariable(Boolean.TRUE.equals(req.getAmountVariable()))
                 .dueDay(dueDay)
                 .trialEndDate(blankToNull(req.getTrialEndDate()))
                 .notes(blankToNull(req.getNotes()))
+                .matchPattern(blankToNull(req.getMatchPattern()))
                 .paidDates("")
                 .createTime(System.currentTimeMillis())
                 .build();
@@ -153,14 +165,24 @@ public class SubscriptionService {
         if (req.getCategory() != null) sub.setCategory(blankToNull(req.getCategory()));
         if (req.getKind() != null && !req.getKind().isBlank()) sub.setKind(normalizeKind(req.getKind(), sub.getKind()));
         if (req.getBillingCycle() != null && !req.getBillingCycle().isBlank()) sub.setBillingCycle(normalizeCycle(req.getBillingCycle()));
-        if (req.getStatus() != null && !req.getStatus().isBlank()) sub.setStatus(req.getStatus().trim());
+        if (req.getStatus() != null && !req.getStatus().isBlank()) {
+            String newStatus = req.getStatus().trim();
+            // Explicitly (re)confirming a commitment as active restarts the lapse clock,
+            // so "still active" on a lapsed item sticks instead of re-lapsing overnight.
+            if (STATUS_ACTIVE.equals(newStatus)
+                    && (STATUS_LAPSED.equals(sub.getStatus()) || !STATUS_ACTIVE.equals(sub.getStatus()))) {
+                sub.setLapseResetDate(LocalDate.now(ZONE).format(ISO));
+            }
+            sub.setStatus(newStatus);
+        }
+        if (req.getMatchPattern() != null) sub.setMatchPattern(blankToNull(req.getMatchPattern()));
         if (req.getPaymentMethod() != null) sub.setPaymentMethod(blankToNull(req.getPaymentMethod()));
         if (req.getPayer() != null) sub.setPayer(blankToNull(req.getPayer()));
         if (req.getUrl() != null) sub.setUrl(blankToNull(req.getUrl()));
         if (req.getLogo() != null) sub.setLogo(blankToNull(req.getLogo()));
         if (req.getTrialEndDate() != null) sub.setTrialEndDate(blankToNull(req.getTrialEndDate()));
         if (req.getNotes() != null) sub.setNotes(blankToNull(req.getNotes()));
-        sub.setAmountVariable(req.isAmountVariable());
+        if (req.getAmountVariable() != null) sub.setAmountVariable(req.getAmountVariable());
         if (req.getDueDate() != null && !req.getDueDate().isBlank()) {
             sub.setDueDay(parseDate(req.getDueDate(), "due date").getDayOfMonth());
         }
@@ -177,6 +199,8 @@ public class SubscriptionService {
         return toCandidate(saved, null);
     }
 
+    /** Transactional: the derived {@code deleteBySubscriptionId} needs an active transaction, otherwise every delete 500s. */
+    @Transactional
     public void delete(Long id) {
         if (!subscriptionRepository.existsById(id)) {
             throw new IllegalArgumentException("Subscription not found: " + id);
@@ -265,6 +289,10 @@ public class SubscriptionService {
             paid.add(txDate.format(ISO));
             sub.setPaidDates(serializeDates(paid));
             sub.setNextChargeDate(computeNextChargeDate(sub, txDate));
+            if (STATUS_LAPSED.equals(sub.getStatus())) {
+                sub.setStatus(STATUS_ACTIVE); // a new payment proves it's still running
+                log.info("Subscription '{}' was lapsed but just charged again — reactivated", sub.getName());
+            }
             subscriptionRepository.save(sub);
             appendPriceHistoryIfChanged(sub, txDate, transaction.getAmount());
             log.info("Matched transaction id={} ({}, ${}) to subscription '{}' — paid for {}",
@@ -375,6 +403,10 @@ public class SubscriptionService {
 
         sub.setPaidDates(serializeDates(paid));
         sub.setNextChargeDate(computeNextChargeDate(sub, lastPaid(sub)));
+        // e.g. a "charged as" pattern just added to a lapsed item found recent payments.
+        if (STATUS_LAPSED.equals(sub.getStatus()) && !shouldLapse(sub, LocalDate.now(ZONE))) {
+            sub.setStatus(STATUS_ACTIVE);
+        }
         Subscription updated = subscriptionRepository.save(sub);
         log.info("Backfilled subscription '{}' — {} payment(s) on record", updated.getName(), paid.size());
         return toCandidate(updated, null);
@@ -419,6 +451,12 @@ public class SubscriptionService {
                 .map(s -> toCandidate(s, cancel.get(s.getId())))
                 .collect(Collectors.toList());
 
+        List<RecurringCandidate> lapsed = all.stream()
+                .filter(s -> STATUS_LAPSED.equals(s.getStatus()))
+                .sorted(Comparator.comparing(Subscription::getName, String.CASE_INSENSITIVE_ORDER))
+                .map(s -> toCandidate(s, cancel.get(s.getId())))
+                .collect(Collectors.toList());
+
         List<RecurringCandidate> cancelCandidates = subs.stream()
                 .filter(s -> cancel.getOrDefault(s.getId(), List.of()).size() > 0)
                 .map(s -> toCandidate(s, cancel.get(s.getId())))
@@ -431,6 +469,8 @@ public class SubscriptionService {
                 .monthlyRemaining(remaining)
                 .activeCount(active.size())
                 .cancelledCount((int) subs.stream().filter(s -> STATUS_CANCELLED.equals(s.getStatus())).count())
+                .lapsedCount(lapsed.size())
+                .lapsed(lapsed)
                 .byCategory(byCategory)
                 .byPaymentMethod(byPaymentMethod)
                 .upcoming(upcoming)
@@ -530,6 +570,9 @@ public class SubscriptionService {
                 .billingCycle(s.getBillingCycle())
                 .trialEndDate(s.getTrialEndDate())
                 .notes(s.getNotes())
+                .matchPattern(s.getMatchPattern())
+                .lastPaidDate(paid.stream().map(SubscriptionService::tryParse).filter(Objects::nonNull)
+                        .max(Comparator.naturalOrder()).map(d -> d.format(ISO)).orElse(null))
                 .priceHistory(priceHistory)
                 .cancelCandidate(cancelReasons != null && !cancelReasons.isEmpty())
                 .cancelReasons(cancelReasons != null ? cancelReasons : List.of())
@@ -549,8 +592,23 @@ public class SubscriptionService {
     private boolean matches(Subscription sub, Transaction t) {
         if (!isExpenseLike(t)) return false;
         String business = t.getBusinessName().trim().toLowerCase();
-        if (!nameMatches(business, sub.getName())) return false;
+        boolean nameOk;
+        if (sub.getMatchPattern() != null && !sub.getMatchPattern().isBlank()) {
+            // Explicit "charged as" text wins (app-store subs billed as APPLE.COM/BILL etc.).
+            String p = sub.getMatchPattern().trim().toLowerCase();
+            String raw = t.getRawDescription() == null ? "" : t.getRawDescription().toLowerCase();
+            nameOk = business.contains(p) || raw.contains(p);
+        } else {
+            nameOk = nameMatches(business, sub.getName()) || keyMatches(sub, t);
+        }
+        if (!nameOk) return false;
         return Boolean.TRUE.equals(sub.getAmountVariable()) || amountMatches(t.getAmount(), sub.getAmount());
+    }
+
+    /** Detected commitments: same normalised merchant key as the transaction. */
+    private boolean keyMatches(Subscription sub, Transaction t) {
+        String key = sub.getNormalizedKey();
+        return key != null && !key.isBlank() && key.equals(normalizer.normalize(t.getBusinessName()).key());
     }
 
     private static LocalDate toLocalDate(Transaction t) {
@@ -715,7 +773,82 @@ public class SubscriptionService {
     }
 
     private boolean isActive(Subscription s) {
-        return !STATUS_CANCELLED.equals(s.getStatus()) && !STATUS_PAUSED.equals(s.getStatus());
+        return !STATUS_CANCELLED.equals(s.getStatus()) && !STATUS_PAUSED.equals(s.getStatus())
+                && !STATUS_LAPSED.equals(s.getStatus());
+    }
+
+    // ── lifecycle: auto-lapse + keep next-charge dates fresh (§ fix 3) ───────────
+
+    @EventListener(ApplicationReadyEvent.class)
+    public void refreshLifecycleOnStartup() {
+        try {
+            refreshLifecycle();
+        } catch (Exception e) {
+            log.error("Subscription lifecycle refresh failed on startup", e);
+        }
+    }
+
+    /**
+     * Daily: roll every live commitment's next-charge date forward to today, and mark it
+     * {@code lapsed} when it has missed {@link #LAPSE_PERIODS} billing periods (+ grace) —
+     * counted from the last payment, the user's last "still active" confirmation, or
+     * creation if it was never matched to a payment. Lapsed items drop out of totals and
+     * surface as "Looks cancelled — confirm?"; a new matching payment reactivates them.
+     *
+     * @return number of commitments newly lapsed
+     */
+    @Scheduled(cron = "0 30 3 * * *", zone = DateUtil.APP_ZONE_ID)
+    public int refreshLifecycle() {
+        LocalDate today = LocalDate.now(ZONE);
+        int lapsedNow = 0;
+        for (Subscription s : subscriptionRepository.findAll()) {
+            String status = s.getStatus();
+            if (STATUS_CANCELLED.equals(status) || STATUS_PAUSED.equals(status) || STATUS_LAPSED.equals(status)) {
+                continue;
+            }
+            boolean changed = false;
+            String next = computeNextChargeDate(s, lastPaid(s));
+            if (!Objects.equals(next, s.getNextChargeDate())) {
+                s.setNextChargeDate(next);
+                changed = true;
+            }
+            if (shouldLapse(s, today)) {
+                s.setStatus(STATUS_LAPSED);
+                lapsedNow++;
+                changed = true;
+                log.info("Subscription '{}' marked lapsed (no payment since {})", s.getName(), lapseReference(s));
+            }
+            if (changed) {
+                subscriptionRepository.save(s);
+            }
+        }
+        if (lapsedNow > 0) {
+            log.info("Lifecycle refresh: {} commitment(s) newly lapsed", lapsedNow);
+        }
+        return lapsedNow;
+    }
+
+    boolean shouldLapse(Subscription s, LocalDate today) {
+        int period = periodDays(cycle(s));
+        if (period <= 0) return false; // lifetime / unknown cycle never lapses
+        LocalDate ref = lapseReference(s);
+        if (ref == null) return false;
+        if (STATUS_TRIAL.equals(s.getStatus())) {
+            LocalDate trialEnd = tryParse(s.getTrialEndDate());
+            if (trialEnd != null && trialEnd.isAfter(ref)) ref = trialEnd;
+        }
+        return ChronoUnit.DAYS.between(ref, today) > (long) period * LAPSE_PERIODS + LAPSE_GRACE_DAYS;
+    }
+
+    /** Latest of: last payment, last "still active" confirmation, or creation date when never paid. */
+    private LocalDate lapseReference(Subscription s) {
+        LocalDate ref = lastPaid(s);
+        if (ref == null && s.getCreateTime() != null) {
+            ref = Instant.ofEpochMilli(s.getCreateTime()).atZone(ZONE).toLocalDate();
+        }
+        LocalDate reset = tryParse(s.getLapseResetDate());
+        if (reset != null && (ref == null || reset.isAfter(ref))) ref = reset;
+        return ref;
     }
 
     // ── price history ─────────────────────────────────────────────────────────

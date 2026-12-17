@@ -1,6 +1,7 @@
 package com.bishop.FinanceTracker.service.recurring;
 
 import com.bishop.FinanceTracker.model.recurring.NormalizedMerchant;
+import com.bishop.FinanceTracker.util.BankDescriptorParser;
 import org.springframework.stereotype.Component;
 
 import java.util.Arrays;
@@ -69,7 +70,9 @@ public class HeuristicMerchantNormalizer implements MerchantNormalizer {
 
     @Override
     public NormalizedMerchant normalize(String rawBusinessName) {
-        String raw = rawBusinessName == null ? "" : rawBusinessName.trim();
+        // Bank metadata first ("X - Visa Purchase - Receipt … Date … Card …"): without this every
+        // charge since the Sep 2026 export-format change normalised to a unique key.
+        String raw = rawBusinessName == null ? "" : BankDescriptorParser.cleanMerchant(rawBusinessName).trim();
         if (raw.isEmpty()) {
             return new NormalizedMerchant("", "");
         }

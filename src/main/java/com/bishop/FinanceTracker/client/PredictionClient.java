@@ -1,5 +1,6 @@
 package com.bishop.FinanceTracker.client;
 
+import com.bishop.FinanceTracker.util.BankDescriptorParser;
 import com.bishop.FinanceTracker.model.TransactionRaw;
 import com.bishop.FinanceTracker.model.CategorizedTransaction;
 import com.bishop.FinanceTracker.model.json.PredictedTransactionsJson;
@@ -78,7 +79,7 @@ public class PredictionClient {
                 TrainRequestDto.TransactionDto dto = new TrainRequestDto.TransactionDto();
                 dto.setDate(String.valueOf(transaction.getTransactionDate()));
                 dto.setAmount(Float.parseFloat(transaction.getAmount()));
-                dto.setBusinessName(transaction.getTransactionBusiness());
+                dto.setBusinessName(BankDescriptorParser.cleanMerchant(transaction.getTransactionBusiness()));
                 return dto;
             })
             .collect(Collectors.toList()));

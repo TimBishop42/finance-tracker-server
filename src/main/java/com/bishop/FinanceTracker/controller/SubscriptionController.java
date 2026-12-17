@@ -49,7 +49,12 @@ public class SubscriptionController {
 
     @PutMapping("/{id}")
     public ResponseEntity<?> update(@PathVariable Long id, @RequestBody SubscriptionRequest request) {
-        return ResponseEntity.ok(subscriptionService.update(id, request));
+        RecurringCandidate updated = subscriptionService.update(id, request);
+        // A new "charged as" pattern can match payments already in history — scan for them now.
+        if (request.getMatchPattern() != null && !request.getMatchPattern().isBlank()) {
+            return withBackfill(updated);
+        }
+        return ResponseEntity.ok(updated);
     }
 
     @DeleteMapping("/{id}")

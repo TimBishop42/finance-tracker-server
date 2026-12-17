@@ -103,6 +103,22 @@ public class Subscription {
     @Column(name = "legacy_manual_bill_id")
     private Long legacyManualBillId;
 
+    /**
+     * Optional "charged as" text: when set, a transaction matches this commitment if its
+     * merchant (or the bank's original description) contains this text, case-insensitive —
+     * e.g. {@code APPLE.COM/BILL} for an app-store subscription the bank never names.
+     * Amount still has to match unless {@link #amountVariable}.
+     */
+    @Column(name = "match_pattern", length = 200)
+    private String matchPattern;
+
+    /**
+     * yyyy-MM-dd the user last confirmed this is still active; lapse detection counts
+     * missed periods from here (or the last payment, whichever is later).
+     */
+    @Column(name = "lapse_reset_date", length = 20)
+    private String lapseResetDate;
+
     /** Comma-separated transaction ids the user has manually linked as this commitment's charges (§2A.5). */
     @Column(name = "linked_transaction_ids", columnDefinition = "TEXT")
     private String linkedTransactionIds;

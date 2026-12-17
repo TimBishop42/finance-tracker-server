@@ -8,6 +8,7 @@ import com.bishop.FinanceTracker.model.json.TransactionJson;
 import com.bishop.FinanceTracker.model.json.TransactionsJson;
 import com.bishop.FinanceTracker.model.json.PredictedTransactionsJson;
 import com.bishop.FinanceTracker.model.json.TransactionUpdateRequest;
+import com.bishop.FinanceTracker.util.BankDescriptorParser;
 import com.bishop.FinanceTracker.util.DateUtil;
 import com.bishop.FinanceTracker.repository.TransactionRepository;
 import com.bishop.FinanceTracker.util.JsonValidator;
@@ -201,6 +202,11 @@ public class TransactionService {
         return transactions;
     }
 
+    /** Reload the in-memory cache from the database (e.g. after a bulk data fix). */
+    public void reloadCache() {
+        updateTransactionsCache();
+    }
+
     @Scheduled(cron = "0 */5 * * * *")
     private void updateTransactionsCache() {
         //Nuke cache
@@ -300,9 +306,7 @@ public class TransactionService {
         return transactionCache.asMap().values().stream()
                 .filter(t -> t.getTransactionDate().equals(transaction.getTransactionDate()) &&
                         t.getAmount().compareTo(transaction.getAmount()) == 0 &&
-                        (t.getBusinessName() == null && (transaction.getBusinessName() == null || transaction.getBusinessName().isEmpty()) ||
-                                t.getBusinessName() != null && transaction.getBusinessName() != null &&
-                                        t.getBusinessName().equalsIgnoreCase(transaction.getBusinessName())) &&
+                        sameDescription(t, transaction) &&
                         t.getCategory().equalsIgnoreCase(transaction.getCategory()))
                 .collect(Collectors.toList());
     }
@@ -315,9 +319,7 @@ public class TransactionService {
             List<Transaction> duplicates = transactionCache.asMap().values().stream()
                     .filter(t -> t.getTransactionDate().equals(newTransaction.getTransactionDate()) &&
                             t.getAmount().compareTo(newTransaction.getAmount()) == 0 &&
-                            (t.getBusinessName() == null && (newTransaction.getBusinessName() == null || newTransaction.getBusinessName().isEmpty()) ||
-                                    t.getBusinessName() != null && newTransaction.getBusinessName() != null &&
-                                            t.getBusinessName().equalsIgnoreCase(newTransaction.getBusinessName())) &&
+                            sameDescription(t, newTransaction) &&
                             t.getCategory().equalsIgnoreCase(newTransaction.getCategory()))
                     .collect(Collectors.toList());
 
@@ -327,6 +329,23 @@ public class TransactionService {
         });
 
         return duplicatesMap;
+    }
+
+    /**
+     * Same description for duplicate purposes. When both sides kept the bank's original
+     * text, compare that (receipt numbers distinguish two genuine same-day purchases at
+     * the same merchant); otherwise compare the cleaned merchant names.
+     */
+    static boolean sameDescription(Transaction existing, Transaction incoming) {
+        if (existing.getRawDescription() != null && incoming.getRawDescription() != null) {
+            return existing.getRawDescription().trim().equalsIgnoreCase(incoming.getRawDescription().trim());
+        }
+        String a = existing.getBusinessName();
+        String b = incoming.getBusinessName();
+        if (a == null || a.isEmpty()) {
+            return b == null || b.isEmpty();
+        }
+        return b != null && a.equalsIgnoreCase(b);
     }
 
     private DuplicateKey toDuplicateKey(Transaction transaction) {
@@ -342,7 +361,7 @@ public class TransactionService {
         return new DuplicateKey(
                 transactionJson.getTransactionDate(),
                 BigDecimal.valueOf(Double.parseDouble(transactionJson.getAmount())),
-                normalizeBusinessName(transactionJson.getBusinessName()),
+                normalizeBusinessName(BankDescriptorParser.cleanMerchant(transactionJson.getBusinessName())),
                 normalizeCategory(transactionJson.getCategory())
         );
     }

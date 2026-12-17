@@ -125,4 +125,37 @@ class StatisticalRecurringEngineTest {
         assertEquals(1, out.stream().filter(c -> c.getName().toLowerCase().contains("hudson")).count(),
                 "varying references must collapse to one group");
     }
+
+    @Test
+    void detectsBackblazeAcrossBankFormatChangeAsForeignSubscription() {
+        // Real shape: one old-format charge, then two verbose CommBank descriptors with FX text
+        // (receipt/date/amount differ every month). Varying AUD amounts from the USD price.
+        LocalDate today = LocalDate.now(ZONE);
+        List<Transaction> txns = List.of(
+                txn("BACKBLAZE INC", 5.33, today.minusMonths(3)),
+                txn("BACKBLAZE INC - Visa Purchase - Receipt 149228Foreign Currency Amount: USD 5.95In BACKBLAZE.CO Date 26 Oct 2026 Card 420274xxxxxx3731",
+                        8.50, today.minusMonths(1)),
+                txn("BACKBLAZE INC - Visa Purchase - Receipt 105004Foreign Currency Amount: USD 6.2In BACKBLAZE.CO Date 26 Nov 2026 Card 420274xxxxxx3731",
+                        9.46, today.minusDays(3)));
+        RecurringCandidate c = find(engine.detect(txns, List.of()), "BACKBLAZE").orElseThrow();
+        assertEquals(3, c.getOccurrences());
+        assertEquals("monthly", c.getCadence());
+        assertTrue(c.isSubscription());
+        assertEquals("seed", c.getKnowledgeSource());
+        assertEquals("USD", c.getForeignCurrency());
+    }
+
+    @Test
+    void unknownForeignMerchantWithFxDriftStillSuggested() {
+        // Unknown overseas service, two charges a month apart, AUD amount drifting with FX (CV ~0.3).
+        LocalDate today = LocalDate.now(ZONE);
+        List<Transaction> txns = List.of(
+                txn("ACME HOSTING LLC - Visa Purchase - Receipt 111111Foreign Currency Amount: USD 5In ACME.IO Date 1 Oct 2026 Card 420274xxxxxx3731",
+                        7.00, today.minusMonths(1)),
+                txn("ACME HOSTING LLC - Visa Purchase - Receipt 222222Foreign Currency Amount: USD 8In ACME.IO Date 1 Nov 2026 Card 420274xxxxxx3731",
+                        13.00, today.minusDays(2)));
+        RecurringCandidate c = find(engine.detect(txns, List.of()), "ACME HOSTING").orElseThrow();
+        assertTrue(c.isSuggestion());
+        assertEquals("USD", c.getForeignCurrency());
+    }
 }

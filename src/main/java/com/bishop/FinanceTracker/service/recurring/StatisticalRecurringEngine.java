@@ -1,5 +1,6 @@
 package com.bishop.FinanceTracker.service.recurring;
 
+import com.bishop.FinanceTracker.util.BankDescriptorParser;
 import com.bishop.FinanceTracker.util.DateUtil;
 import com.bishop.FinanceTracker.model.domain.CustomMerchant;
 import com.bishop.FinanceTracker.model.domain.Transaction;
@@ -56,6 +57,8 @@ public class StatisticalRecurringEngine implements RecurringDetectionEngine {
     private static final double MIN_AVG_AMOUNT_UNKNOWN = 5.0;
     /** Amount CV ceiling for the lenient "looks repeated" suggestion fallback. */
     private static final double LENIENT_AMOUNT_CV = 0.25;
+    /** Looser ceiling when charges are in a foreign currency — the AUD amount moves with the FX rate. */
+    private static final double LENIENT_AMOUNT_CV_FOREIGN = 0.35;
 
     private final MerchantNormalizer normalizer;
     private final CadenceDetector cadenceDetector;
@@ -112,6 +115,7 @@ public class StatisticalRecurringEngine implements RecurringDetectionEngine {
         boolean known = knowledge.isKnown();
 
         List<LocalDate> dates = g.dates();
+        String foreignCurrency = g.foreignCurrency();
 
         double[] amounts = g.amounts();
         double avg = mean(amounts);
@@ -136,7 +140,7 @@ public class StatisticalRecurringEngine implements RecurringDetectionEngine {
         } else if (known) {
             cadenceResult = estimateCadence(dates);
             suggestion = false;
-        } else if (looksRepeated(dates, amountCv)) {
+        } else if (looksRepeated(dates, amountCv, foreignCurrency != null)) {
             cadenceResult = estimateCadence(dates);
             suggestion = true;
         } else {
@@ -197,6 +201,7 @@ public class StatisticalRecurringEngine implements RecurringDetectionEngine {
                 .monthlyEquivalent(money(expected * cadence.perMonth()))
                 .amountCv(round2(amountCv))
                 .amountVariable(amountCv > AMOUNT_VARIABLE_CV)
+                .foreignCurrency(foreignCurrency)
                 .category(g.topCategory())
                 .subscription(isSubscription)
                 .bill(isBill)
@@ -212,8 +217,8 @@ public class StatisticalRecurringEngine implements RecurringDetectionEngine {
      * low-confidence suggestion (never a confident detection) so thin-history or
      * noisy-descriptor bills/subs still appear for the user to confirm.
      */
-    private boolean looksRepeated(List<LocalDate> dates, double amountCv) {
-        if (dates.size() < 2 || amountCv > LENIENT_AMOUNT_CV) {
+    private boolean looksRepeated(List<LocalDate> dates, double amountCv, boolean foreign) {
+        if (dates.size() < 2 || amountCv > (foreign ? LENIENT_AMOUNT_CV_FOREIGN : LENIENT_AMOUNT_CV)) {
             return false;
         }
         if (dates.size() == 2) {
@@ -413,6 +418,18 @@ public class StatisticalRecurringEngine implements RecurringDetectionEngine {
             return txns.stream()
                     .mapToDouble(t -> t.getAmount() == null ? 0.0 : t.getAmount().doubleValue())
                     .toArray();
+        }
+
+        /** Currency of the first foreign-currency charge in the group (from the bank's original text), or null. */
+        String foreignCurrency() {
+            for (Transaction t : txns) {
+                String text = t.getRawDescription() != null ? t.getRawDescription() : t.getBusinessName();
+                var fx = BankDescriptorParser.foreignAmount(text);
+                if (fx.isPresent()) {
+                    return fx.get().currency();
+                }
+            }
+            return null;
         }
 
         /** Most frequent raw business name — the best input to the knowledge base. */

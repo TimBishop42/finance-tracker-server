@@ -37,7 +37,15 @@ public class MerchantKnowledgeBase {
             "\\bstrava\\b", "myfitnesspal", "xbox.*game pass|game pass ultimate",
             "playstation.*plus|psn plus|ps plus", "nintendo.*online", "\\bea play\\b",
             "ubisoft connect", "new york times|nytimes", "the guardian", "washington post",
-            "\\bmedium\\.com\\b", "\\bsubstack\\b", "\\bpearler\\b", "\\bsharesight\\b");
+            "\\bmedium\\.com\\b", "\\bsubstack\\b", "\\bpearler\\b", "\\bsharesight\\b",
+            // Cloud / dev / self-hosting services, often billed in USD (added 2026-12).
+            "\\bbackblaze\\b", "\\bopenai\\b|\\bchatgpt\\b", "\\banthropic\\b|claude\\.ai",
+            "\\bdigitalocean\\b", "\\bhetzner\\b", "\\blinode\\b", "\\bvultr\\b", "\\bcloudflare\\b",
+            "\\bnamecheap\\b", "\\bporkbun\\b", "\\bgodaddy\\b", "\\bsquarespace\\b",
+            "\\btailscale\\b", "\\bplex\\.tv\\b|\\bplex pass\\b", "\\bpatreon\\b", "\\bbitwarden\\b",
+            "\\bproton\\b", "\\bfastmail\\b", "amazon web services|\\baws\\b", "google cloud",
+            "\\bgithub\\b", "\\bjetbrains\\b", "\\bvercel\\b", "\\bnetlify\\b", "\\bmidjourney\\b",
+            "\\bperplexity\\b", "\\bkoinly\\b|crypto tax", "\\bduolingo\\b");
 
     private static final List<Pattern> BILL = compileAll(
             "\\brent\\b", "\\bmortgage\\b", "\\bbody corp\\b|\\bstrata\\b",

@@ -25,11 +25,14 @@ public class SubscriptionRequest {
     /** trial | active | ... Defaults active (or trial when a trialEndDate is given). */
     private String status;
 
-    private boolean amountVariable;
+    /** Boxed so a partial update (e.g. status only) leaves the stored flag untouched. */
+    private Boolean amountVariable;
     private String paymentMethod;
     private String payer;
     private String url;
     private String logo;
     private String trialEndDate;   // yyyy-MM-dd
     private String notes;
+    /** Optional "charged as" text (see Subscription#matchPattern). Empty string clears it. */
+    private String matchPattern;
 }

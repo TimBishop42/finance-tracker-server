@@ -23,6 +23,7 @@ public class SubscriptionDashboardResponse {
 
     private int activeCount;
     private int cancelledCount;
+    private int lapsedCount;
 
     private List<Breakdown> byCategory;
     private List<Breakdown> byPaymentMethod;
@@ -31,6 +32,8 @@ public class SubscriptionDashboardResponse {
     private List<RecurringCandidate> upcoming;
     /** Subscriptions the automatic signals flag as cancel candidates. */
     private List<RecurringCandidate> cancelCandidates;
+    /** Commitments (subscriptions and bills) auto-marked lapsed — "Looks cancelled — confirm?". */
+    private List<RecurringCandidate> lapsed;
 
     @Data
     @Builder

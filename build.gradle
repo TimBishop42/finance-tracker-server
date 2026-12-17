@@ -1,13 +1,23 @@
 plugins {
-	id 'org.springframework.boot' version '3.3.6'
-	id 'io.spring.dependency-management' version '1.1.4'
+	id 'org.springframework.boot' version '3.5.16'
+	id 'io.spring.dependency-management' version '1.1.7'
 	id 'java'
 }
 
 group = 'com.bishop'
 version = '0.0.1-SNAPSHOT'
-sourceCompatibility = '17'
-targetCompatibility = '17'
+java {
+	sourceCompatibility = JavaVersion.VERSION_17
+	targetCompatibility = JavaVersion.VERSION_17
+}
+
+// Build on any newer JDK (e.g. 27 locally) while still producing Java 17 bytecode for the temurin:17 image.
+tasks.withType(JavaCompile).configureEach {
+	options.release = 17
+}
+
+// Lombok must understand the compiling JDK; the Boot BOM's version lags new JDKs.
+ext['lombok.version'] = '1.18.48'
 
 configurations {
 	compileOnly {

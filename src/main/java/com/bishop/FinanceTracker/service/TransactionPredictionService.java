@@ -1,5 +1,8 @@
 package com.bishop.FinanceTracker.service;
 
+import com.bishop.FinanceTracker.util.BankDescriptorParser;
+import java.util.HashMap;
+import java.util.Map;
 import com.bishop.FinanceTracker.client.PredictionClient;
 import com.bishop.FinanceTracker.model.TransactionRaw;
 import com.bishop.FinanceTracker.model.CategorizedTransaction;
@@ -27,16 +30,37 @@ public class TransactionPredictionService {
     }
 
     public List<CategorizedTransaction> predictBatch(List<TransactionRaw> transactionRawJsonList) {
-        // Assign temporary IDs to each transaction
+        // Assign temporary IDs to each transaction. The model sees the cleaned merchant
+        // name (BankDescriptorParser) — it was trained on clean names — but the caller gets
+        // the bank's original description back, so saving keeps it in raw_description.
         List<TransactionRaw> transactionsWithIds = new ArrayList<>();
+        Map<Integer, String> originals = new HashMap<>();
         for (int i = 0; i < transactionRawJsonList.size(); i++) {
             TransactionRaw transaction = transactionRawJsonList.get(i);
             transaction.setId(i + 1); // Temporary ID
+            originals.put(i + 1, transaction.getTransactionBusiness());
+            transaction.setTransactionBusiness(BankDescriptorParser.cleanMerchant(transaction.getTransactionBusiness()));
             transactionsWithIds.add(transaction);
         }
 
         // Call the PredictionClient to get categorized transactions
-        return predictionClient.predictBatch(transactionsWithIds);
+        List<CategorizedTransaction> results = predictionClient.predictBatch(transactionsWithIds);
+        if (results != null) {
+            for (CategorizedTransaction ct : results) {
+                String original = originals.get(ct.getTransactionId());
+                if (original != null) {
+                    ct.setBusinessName(original);
+                }
+            }
+        }
+        // Restore the caller's objects too (they are the request body).
+        for (TransactionRaw t : transactionsWithIds) {
+            String original = originals.get(t.getId());
+            if (original != null) {
+                t.setTransactionBusiness(original);
+            }
+        }
+        return results;
     }
 
     public TrainingResponse trainModelWithAllTransactions(List<Transaction> transactions) {
